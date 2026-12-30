@@ -5,6 +5,7 @@ import com.tsundokukit.repo.ExtensionEntry
 import com.tsundokukit.repo.ExtensionRepoIndex
 import com.tsundokukit.repo.RepoClient
 import eu.kanade.tachiyomi.AppInfo
+import eu.kanade.tachiyomi.network.CloudflareChallengeSolver
 import eu.kanade.tachiyomi.network.DEFAULT_USER_AGENT
 import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -12,7 +13,9 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttp
 import okhttp3.OkHttpClient
 import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.addFactory
 import uy.kohesive.injekt.api.addSingletonFactory
+import uy.kohesive.injekt.api.fullType
 import java.io.File
 
 /**
@@ -47,6 +50,7 @@ object TsundokuKit {
         appVersionCode: Int = 1,
         appVersionName: String = "1.0.0",
         defaultUserAgent: String = DEFAULT_USER_AGENT,
+        cloudflareSolver: CloudflareChallengeSolver? = null,
         customClientBuilder: (OkHttpClient.Builder.() -> Unit)? = null,
     ) {
         AppInfo.versionCode = appVersionCode
@@ -57,6 +61,7 @@ object TsundokuKit {
         this.networkHelper = NetworkHelper(
             context = application,
             defaultUserAgent = defaultUserAgent,
+            cloudflareSolver = cloudflareSolver,
             customClientBuilder = customClientBuilder,
         )
         this.repoClient = RepoClient(networkHelper.client)
@@ -67,8 +72,8 @@ object TsundokuKit {
                 ignoreUnknownKeys = true
                 explicitNulls = false
             }
-            Injekt.addSingletonFactory { this.application }
-            Injekt.addSingletonFactory { this.networkHelper }
+            Injekt.addFactory(fullType<Application>()) { this.application }
+            Injekt.addFactory(fullType<NetworkHelper>()) { this.networkHelper }
             Injekt.addSingletonFactory { sharedJson }
             initialized = true
         }

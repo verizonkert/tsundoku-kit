@@ -5,6 +5,8 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.os.Bundle
 import eu.kanade.tachiyomi.AppInfo
+import eu.kanade.tachiyomi.network.CloudflareChallengeSolver
+import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.NovelSource
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -14,7 +16,13 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.test.runTest
+import okhttp3.Cookie
 import okhttp3.Headers
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.brotli.BrotliInterceptor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,6 +34,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -174,5 +183,93 @@ class HostRuntimeTest {
             ),
             parsed.sourceClasses,
         )
+    }
+
+    @Test
+    fun `CloudflareInterceptor solves challenge and retries request with clearance cookie`() {
+        val calls = AtomicInteger(0)
+        lateinit var helper: NetworkHelper
+        val solver = CloudflareChallengeSolver { url, _ ->
+            helper.cookieJar.saveFromResponse(
+                url,
+                listOf(Cookie.Builder().domain(url.host).name("cf_clearance").value("solved_token").build()),
+            )
+            true
+        }
+        helper = NetworkHelper(
+            context = app,
+            cloudflareSolver = solver,
+        ) {
+            addInterceptor { chain ->
+                val attempt = calls.incrementAndGet()
+                val req = chain.request()
+                if (attempt == 1) {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(403)
+                        .message("Forbidden")
+                        .header("Server", "cloudflare")
+                        .header("cf-mitigated", "challenge")
+                        .body("<html><title>Just a moment...</title></html>".toResponseBody("text/html".toMediaType()))
+                        .build()
+                } else {
+                    val cookies = helper.cookieJar.loadForRequest(req.url).joinToString("; ") { "${it.name}=${it.value}" }
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("ok:$cookies".toResponseBody("text/plain".toMediaType()))
+                        .build()
+                }
+            }
+        }
+
+        val response = helper.client.newCall(
+            Request.Builder().url("https://example.com/novels").build(),
+        ).execute()
+
+        assertEquals(200, response.code)
+        assertEquals(2, calls.get())
+        assertTrue(response.body.string().contains("cf_clearance=solved_token"))
+    }
+
+    @Test
+    fun `NovelSourceHandle recovers from deep recursion on large stack`() = runTest {
+        fun recurse(n: Int): Int = if (n == 0) 42 else recurse(n - 1)
+
+        val deepSource = object : HttpSource(), NovelSource {
+            override val name = "DeepRegex"
+            override val lang = "en"
+            override val baseUrl = "https://example.com"
+            override val supportsLatest = false
+
+            override suspend fun getPopularManga(page: Int): MangasPage {
+                // ~25k frames overflows a 1 MB thread stack, succeeds on the 8 MB fallback thread.
+                val value = recurse(25_000)
+                return MangasPage(
+                    listOf(SManga.create().apply { url = "/$value"; title = "Result $value" }),
+                    hasNextPage = false,
+                )
+            }
+
+            override suspend fun getLatestUpdates(page: Int) = throw UnsupportedOperationException()
+            override suspend fun getSearchManga(page: Int, query: String, filters: FilterList) =
+                getPopularManga(page)
+            override suspend fun getMangaUpdate(
+                manga: SManga,
+                chapters: List<SChapter>,
+                fetchDetails: Boolean,
+                fetchChapters: Boolean,
+            ) = SMangaUpdate(manga, chapters)
+            override suspend fun getPageList(chapter: SChapter) = emptyList<Page>()
+            override suspend fun fetchPageText(page: Page) = ""
+            override fun getMangaUrl(manga: SManga) = baseUrl + manga.url
+            override fun getChapterUrl(chapter: SChapter) = baseUrl + chapter.url
+        }
+
+        val page = NovelSourceHandle(deepSource).getPopular(1)
+        assertEquals("Result 42", page.mangas.single().title)
     }
 }

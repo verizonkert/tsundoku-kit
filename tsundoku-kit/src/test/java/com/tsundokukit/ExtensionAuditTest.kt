@@ -46,9 +46,9 @@ class ExtensionAuditTest {
         val app: Application = RuntimeEnvironment.getApplication()
         TsundokuKit.init(app)
 
-        val index = TsundokuKit.fetchRepoIndex()
+        val index = TsundokuKit.fetchRepoIndex("https://raw.githubusercontent.com/NovelSourcery/extensions/repo/index.pb")
         val extensions = index.extensions
-        println("=== NovelSourcery Index: ${extensions.size} extensions ===")
+        println("=== NovelSourcery index.pb: ${extensions.size} extensions ===")
 
         val cacheDir = File("build/extension-jars").apply { mkdirs() }
         val downloadSemaphore = Semaphore(12)
@@ -126,8 +126,8 @@ class ExtensionAuditTest {
                 .sortedByDescending { it.value.size }
                 .forEach { (category, list) ->
                     println("  [$category] x${list.size}")
-                    list.take(5).forEach { item ->
-                        println("    - ${item.sourceName} (${item.lang}): ${item.error?.take(120)}")
+                    list.forEach { item ->
+                        println("    - ${item.sourceName} (${item.lang}) [${item.extensionPkg}]: ${item.error}")
                     }
                 }
         }
@@ -173,7 +173,7 @@ class ExtensionAuditTest {
         return sources.map { src ->
             val handle = NovelSourceHandle(src)
             try {
-                val page = withTimeout(15_000) { handle.getPopular(1) }
+                val page = withTimeout(45_000) { handle.getPopular(1) }
                 SourceResult(
                     extensionPkg = entry.packageName,
                     sourceName = handle.name,
