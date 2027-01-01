@@ -9,26 +9,79 @@ import dalvik.system.PathClassLoader
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
 import java.io.File
+import java.security.MessageDigest
+
+class SignatureMismatchException(
+    val packageName: String,
+    val expected: String,
+    val actual: Set<String>,
+) : SecurityException("APK signature mismatch for $packageName: expected=$expected, actual=$actual")
 
 /**
  * Dynamically loads NovelSourcery / Tachiyomi-compatible extension APKs on Android.
  */
 class ExtensionLoader(private val context: Context) {
 
-    fun loadFromApk(apkFile: File): LoadedExtension {
+    fun loadFromApk(
+        apkFile: File,
+        expectedSigningKey: String? = null,
+    ): LoadedExtension {
         require(apkFile.exists() && apkFile.isFile) {
             "Extension APK not found: ${apkFile.absolutePath}"
         }
         // Android 14+ requires dynamically loaded DEX/APK files to be read-only.
         apkFile.setReadOnly()
 
-        val packageInfo = getArchivePackageInfo(apkFile.absolutePath)
-            ?: throw IllegalStateException("Failed to parse APK manifest: ${apkFile.absolutePath}")
+        val packageInfo = getArchivePackageInfo(
+            apkFile.absolutePath,
+            includeSignatures = !expectedSigningKey.isNullOrBlank(),
+        ) ?: throw IllegalStateException("Failed to parse APK manifest: ${apkFile.absolutePath}")
+
+        if (!expectedSigningKey.isNullOrBlank()) {
+            val expected = expectedSigningKey.trim().lowercase()
+            val actualKeys = extractSigningKeySha256(packageInfo)
+            if (expected !in actualKeys) {
+                throw SignatureMismatchException(packageInfo.packageName, expected, actualKeys)
+            }
+        }
 
         val metadata = extractMetadata(packageInfo)
         val classLoader = PathClassLoader(apkFile.absolutePath, context.classLoader)
         val sources = instantiateSources(classLoader, metadata.sourceClasses)
         return LoadedExtension(metadata, sources)
+    }
+
+    fun getApkSigningKeySha256(apkFile: File): Set<String> {
+        if (!apkFile.exists() || !apkFile.isFile) return emptySet()
+        val info = getArchivePackageInfo(apkFile.absolutePath, includeSignatures = true) ?: return emptySet()
+        return extractSigningKeySha256(info)
+    }
+
+    fun verifyApkSignature(apkFile: File, expectedSigningKey: String): Boolean {
+        val expected = expectedSigningKey.trim().lowercase()
+        if (expected.isEmpty()) return true
+        return expected in getApkSigningKeySha256(apkFile)
+    }
+
+    internal fun extractSigningKeySha256(packageInfo: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageInfo.signingInfo?.let { signingInfo ->
+                if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
+            } ?: @Suppress("DEPRECATION") packageInfo.signatures
+        } else {
+            @Suppress("DEPRECATION")
+            packageInfo.signatures
+        } ?: return emptySet()
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        return signatures.map { sig ->
+            digest.reset()
+            digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     fun loadFromInstalledPackage(packageName: String): LoadedExtension {
@@ -169,16 +222,29 @@ class ExtensionLoader(private val context: Context) {
         }
     }
 
-    private fun getArchivePackageInfo(apkPath: String): PackageInfo? {
+    private fun getArchivePackageInfo(
+        apkPath: String,
+        includeSignatures: Boolean = false,
+    ): PackageInfo? {
         val pm = context.packageManager
+        val flags = PackageManager.GET_META_DATA.let { base ->
+            if (!includeSignatures) {
+                base
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                base or PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                base or PackageManager.GET_SIGNATURES
+            }
+        }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageArchiveInfo(
                 apkPath,
-                PackageManager.PackageInfoFlags.of(PackageManager.GET_META_DATA.toLong()),
+                PackageManager.PackageInfoFlags.of(flags.toLong()),
             )
         } else {
             @Suppress("DEPRECATION")
-            pm.getPackageArchiveInfo(apkPath, PackageManager.GET_META_DATA)
+            pm.getPackageArchiveInfo(apkPath, flags)
         }
     }
 

@@ -1,5 +1,6 @@
 package com.tsundokukit
 
+import com.tsundokukit.repo.ChecksumMismatchException
 import com.tsundokukit.repo.ContentWarning
 import com.tsundokukit.repo.ProtoExtensionEntry
 import com.tsundokukit.repo.ProtoExtensionList
@@ -7,14 +8,23 @@ import com.tsundokukit.repo.ProtoExtensionRepoIndex
 import com.tsundokukit.repo.ProtoExtensionResources
 import com.tsundokukit.repo.ProtoExtensionSourceEntry
 import com.tsundokukit.repo.RepoClient
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.zip.GZIPOutputStream
 
 class RepoClientTest {
@@ -132,5 +142,186 @@ class RepoClientTest {
         assertTrue(ext.isNovel)
         assertEquals("https://example.com/app.jar", ext.resources.jarUrl)
         assertEquals(1209875535310282845L, ext.sources.first().idLong)
+    }
+
+    @Test
+    fun `downloadArtifact reports progress, enforces maxBytes, and replaces read-only files`() = runTest {
+        val payload = "hello-apk-payload".repeat(10)
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (req.method == "HEAD") {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Length", payload.length.toString())
+                        .header("Last-Modified", "Wed, 30 Dec 2026 12:00:00 GMT")
+                        .header("ETag", "\"v1\"")
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(payload.toResponseBody("application/octet-stream".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val repo = RepoClient(mockHttp)
+        val meta = repo.fetchArtifactMetadata("https://example.com/ext.apk")
+        assertEquals(payload.length.toLong(), meta.contentLengthBytes)
+        assertEquals("\"v1\"", meta.eTag)
+
+        val tempDir = Files.createTempDirectory("repo_dl_test").toFile()
+        try {
+            val dest = File(tempDir, "ext.apk").apply {
+                writeText("old")
+                setReadOnly()
+            }
+            var lastBytes = 0L
+            repo.downloadArtifact("https://example.com/ext.apk", dest) { read, _ ->
+                lastBytes = read
+            }
+            assertEquals(payload.length.toLong(), lastBytes)
+            assertEquals(payload, dest.readText())
+
+            var threw = false
+            try {
+                repo.downloadArtifact("https://example.com/ext.apk", dest, maxBytes = 10L)
+            } catch (_: IOException) {
+                threw = true
+            }
+            assertTrue(threw)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `fetchArtifactMetadata falls back cleanly on 405 and 501`() = runTest {
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val code = if (req.url.encodedPath.endsWith("/405")) 405 else 501
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("Not Allowed")
+                    .build()
+            }
+            .build()
+
+        val repo = RepoClient(mockHttp)
+        val m405 = repo.fetchArtifactMetadata("https://example.com/405")
+        assertEquals(null, m405.contentLengthBytes)
+        assertEquals(null, m405.eTag)
+
+        val m501 = repo.fetchArtifactMetadata("https://example.com/501")
+        assertEquals(null, m501.contentLengthBytes)
+        assertEquals(null, m501.lastModified)
+    }
+
+    @Test
+    fun `downloadArtifact resumes via 206 Partial Content and verifies sha256`() = runTest {
+        val fullPayload = "0123456789ABCDEF-resumed-payload"
+        val splitAt = 10
+        var seenRange: String? = null
+        var seenIfRange: String? = null
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenRange = req.header("Range")
+                seenIfRange = req.header("If-Range")
+                if (seenRange == "bytes=$splitAt-") {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(206)
+                        .message("Partial Content")
+                        .body(fullPayload.substring(splitAt).toResponseBody("application/octet-stream".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(fullPayload.toResponseBody("application/octet-stream".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val repo = RepoClient(mockHttp)
+        val tempDir = Files.createTempDirectory("repo_resume_test").toFile()
+        try {
+            val dest = File(tempDir, "ext.apk")
+            File(tempDir, "ext.apk.part").writeText(fullPayload.substring(0, splitAt))
+            File(tempDir, "ext.apk.part.ifrange").writeText("\"etag-123\"")
+
+            val expectedSha = MessageDigest.getInstance("SHA-256")
+                .digest(fullPayload.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+
+            repo.downloadArtifact("https://example.com/ext.apk", dest, expectedSha256 = expectedSha)
+            assertEquals("bytes=$splitAt-", seenRange)
+            assertEquals("\"etag-123\"", seenIfRange)
+            assertEquals(fullPayload, dest.readText())
+
+            var mismatch = false
+            try {
+                repo.downloadArtifact("https://example.com/ext.apk", dest, expectedSha256 = "deadbeef")
+            } catch (_: ChecksumMismatchException) {
+                mismatch = true
+            }
+            assertTrue(mismatch)
+            assertFalse(File(tempDir, "ext.apk.part").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `downloadArtifact retries transient IOException and completes`() = runTest {
+        val payload = "retry-success-payload"
+        var attempts = 0
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                attempts++
+                if (attempts == 1) {
+                    throw IOException("Simulated transient drop")
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody("application/octet-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val repo = RepoClient(mockHttp)
+        val tempDir = Files.createTempDirectory("repo_retry_test").toFile()
+        try {
+            val dest = File(tempDir, "ext.apk")
+            repo.downloadArtifact(
+                url = "https://example.com/ext.apk",
+                destination = dest,
+                maxRetries = 2,
+                retryDelayMs = 1L,
+            )
+            assertEquals(2, attempts)
+            assertEquals(payload, dest.readText())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

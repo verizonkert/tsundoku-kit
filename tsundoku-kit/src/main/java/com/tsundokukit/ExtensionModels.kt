@@ -23,6 +23,8 @@ data class ExtensionUpdate(
     val installed: ExtensionMetadata,
     val available: ExtensionEntry,
     val cachedApk: File? = null,
+    val repoUrl: String? = null,
+    val signingKey: String? = null,
 ) {
     val packageName: String get() = available.packageName
     val currentVersionCode: Long get() = installed.versionCode
@@ -30,3 +32,15 @@ data class ExtensionUpdate(
     val currentVersionName: String get() = installed.versionName
     val newVersionName: String get() = available.versionName
 }
+
+sealed class UpdateResult {
+    data class Success(val update: ExtensionUpdate, val loaded: LoadedExtension) : UpdateResult()
+    data class Failure(val update: ExtensionUpdate, val error: Throwable) : UpdateResult()
+}
+
+data class ArtifactMetadata(
+    val url: String,
+    val contentLengthBytes: Long?,
+    val lastModified: String?,
+    val eTag: String?,
+)

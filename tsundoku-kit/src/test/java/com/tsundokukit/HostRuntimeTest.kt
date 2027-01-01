@@ -3,10 +3,12 @@ package com.tsundokukit
 import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.content.pm.Signature
 import android.os.Bundle
 import com.tsundokukit.repo.ExtensionEntry
 import com.tsundokukit.repo.ExtensionList
 import com.tsundokukit.repo.ExtensionRepoIndex
+import com.tsundokukit.repo.ExtensionResources
 import eu.kanade.tachiyomi.AppInfo
 import eu.kanade.tachiyomi.network.CloudflareChallengeSolver
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -38,6 +40,7 @@ import org.robolectric.annotation.Config
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -278,7 +281,7 @@ class HostRuntimeTest {
     }
 
     @Test
-    fun `checkUpdates detects newer versionCode and removeCachedExtension deletes read-only apks`() {
+    fun `checkUpdates detects newer versionCode and removeCachedExtension deletes read-only apks`() = runTest {
         val installed = listOf(
             ExtensionMetadata(
                 packageName = "eu.kanade.tachiyomi.novelextension.en.novgo",
@@ -342,5 +345,117 @@ class HostRuntimeTest {
         assertEquals(1, removed)
         assertTrue(!oldApk.exists())
         cacheDir.deleteRecursively()
+    }
+
+    @Test
+    fun `checkUpdatesMultiRepo picks highest compatible version and filters incompatible extensionLib`() = runTest {
+        val installed = listOf(
+            ExtensionMetadata(
+                packageName = "eu.kanade.tachiyomi.novelextension.en.novgo",
+                name = "Novgo",
+                versionName = "1.6.1",
+                versionCode = 106001L,
+                isNovel = true,
+                isNsfw = false,
+                extensionLib = "1.6",
+                sourceClasses = listOf("keiyoushi.source.Generated"),
+            ),
+        )
+        val repoA = ExtensionRepoIndex(
+            name = "RepoA",
+            extensionList = ExtensionList(
+                extensions = listOf(
+                    ExtensionEntry(
+                        name = "Novgo",
+                        packageName = "eu.kanade.tachiyomi.novelextension.en.novgo",
+                        extensionLib = "1.6",
+                        versionCode = "106002",
+                        versionName = "1.6.2",
+                    ),
+                ),
+            ),
+        )
+        val repoB = ExtensionRepoIndex(
+            name = "RepoB",
+            extensionList = ExtensionList(
+                extensions = listOf(
+                    ExtensionEntry(
+                        name = "Novgo",
+                        packageName = "eu.kanade.tachiyomi.novelextension.en.novgo",
+                        extensionLib = "1.6",
+                        versionCode = "106005",
+                        versionName = "1.6.5",
+                    ),
+                ),
+            ),
+        )
+        val repoFuture = ExtensionRepoIndex(
+            name = "RepoFuture",
+            extensionList = ExtensionList(
+                extensions = listOf(
+                    ExtensionEntry(
+                        name = "Novgo",
+                        packageName = "eu.kanade.tachiyomi.novelextension.en.novgo",
+                        extensionLib = "2.0",
+                        versionCode = "200001",
+                        versionName = "2.0.1",
+                    ),
+                ),
+            ),
+        )
+
+        val updates = TsundokuKit.checkUpdatesMultiRepo(
+            installed = installed,
+            repos = listOf(
+                "https://repo-a.example/index.pb" to repoA,
+                "https://repo-b.example/index.pb" to repoB,
+                "https://repo-future.example/index.pb" to repoFuture,
+            ),
+        )
+
+        assertEquals(1, updates.size)
+        assertEquals(106005L, updates.single().newVersionCode)
+        assertEquals("https://repo-b.example/index.pb", updates.single().repoUrl)
+
+        val batch = TsundokuKit.updateExtensions(
+            listOf(
+                updates.single().copy(
+                    available = updates.single().available.copy(
+                        resources = ExtensionResources(apkUrl = null),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(1, batch.size)
+        assertTrue(batch.single() is UpdateResult.Failure)
+
+        val rollbackDir = File(app.cacheDir, "test_rollback").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        File(rollbackDir, "eu.kanade.tachiyomi.novelextension.en.novgo-v1.6.1.apk").writeText("v1")
+        assertTrue(!TsundokuKit.canRollback("eu.kanade.tachiyomi.novelextension.en.novgo", rollbackDir))
+        File(rollbackDir, "eu.kanade.tachiyomi.novelextension.en.novgo-v1.6.2.apk").writeText("v2")
+        assertTrue(TsundokuKit.canRollback("eu.kanade.tachiyomi.novelextension.en.novgo", rollbackDir))
+        assertEquals(null, TsundokuKit.rollbackExtension("eu.kanade.tachiyomi.novelextension.en.other", rollbackDir))
+        val cleared = TsundokuKit.clearDownloadCache(rollbackDir)
+        assertEquals(2, cleared)
+        TsundokuKit.clearNetworkCache()
+        rollbackDir.deleteRecursively()
+    }
+
+    @Test
+    fun `extractSigningKeySha256 computes expected certificate fingerprint`() {
+        val certBytes = "test-signing-cert-bytes".toByteArray()
+        val expectedSha = MessageDigest.getInstance("SHA-256")
+            .digest(certBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        val pkgInfo = PackageInfo().apply {
+            @Suppress("DEPRECATION")
+            signatures = arrayOf(Signature(certBytes))
+        }
+        val actual = TsundokuKit.extensionLoader.extractSigningKeySha256(pkgInfo)
+        assertTrue(expectedSha in actual)
     }
 }
