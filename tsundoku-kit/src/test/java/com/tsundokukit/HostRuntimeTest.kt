@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.os.Bundle
+import com.tsundokukit.repo.ExtensionEntry
+import com.tsundokukit.repo.ExtensionList
+import com.tsundokukit.repo.ExtensionRepoIndex
 import eu.kanade.tachiyomi.AppInfo
 import eu.kanade.tachiyomi.network.CloudflareChallengeSolver
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -34,6 +37,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -271,5 +275,72 @@ class HostRuntimeTest {
 
         val page = NovelSourceHandle(deepSource).getPopular(1)
         assertEquals("Result 42", page.mangas.single().title)
+    }
+
+    @Test
+    fun `checkUpdates detects newer versionCode and removeCachedExtension deletes read-only apks`() {
+        val installed = listOf(
+            ExtensionMetadata(
+                packageName = "eu.kanade.tachiyomi.novelextension.en.novgo",
+                name = "Novgo",
+                versionName = "1.6.1",
+                versionCode = 106001L,
+                isNovel = true,
+                isNsfw = false,
+                extensionLib = "1.6",
+                sourceClasses = listOf("keiyoushi.source.Generated"),
+            ),
+            ExtensionMetadata(
+                packageName = "eu.kanade.tachiyomi.novelextension.en.royalroad",
+                name = "RoyalRoad",
+                versionName = "1.6.5",
+                versionCode = 106005L,
+                isNovel = true,
+                isNsfw = false,
+                extensionLib = "1.6",
+                sourceClasses = listOf("keiyoushi.source.Generated"),
+            ),
+        )
+        val index = ExtensionRepoIndex(
+            name = "NovelSourcery",
+            extensionList = ExtensionList(
+                extensions = listOf(
+                    ExtensionEntry(
+                        name = "Novgo",
+                        packageName = "eu.kanade.tachiyomi.novelextension.en.novgo",
+                        versionCode = "106002",
+                        versionName = "1.6.2",
+                    ),
+                    ExtensionEntry(
+                        name = "RoyalRoad",
+                        packageName = "eu.kanade.tachiyomi.novelextension.en.royalroad",
+                        versionCode = "106005",
+                        versionName = "1.6.5",
+                    ),
+                ),
+            ),
+        )
+
+        val updates = TsundokuKit.checkUpdates(installed, index)
+        assertEquals(1, updates.size)
+        assertEquals("eu.kanade.tachiyomi.novelextension.en.novgo", updates.single().packageName)
+        assertEquals(106001L, updates.single().currentVersionCode)
+        assertEquals(106002L, updates.single().newVersionCode)
+
+        val cacheDir = File(app.cacheDir, "test_ext_cleanup").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val oldApk = File(cacheDir, "eu.kanade.tachiyomi.novelextension.en.novgo-v1.6.1.apk").apply {
+            writeText("old")
+            setReadOnly()
+        }
+        val removed = TsundokuKit.removeCachedExtension(
+            "eu.kanade.tachiyomi.novelextension.en.novgo",
+            cacheDir,
+        )
+        assertEquals(1, removed)
+        assertTrue(!oldApk.exists())
+        cacheDir.deleteRecursively()
     }
 }

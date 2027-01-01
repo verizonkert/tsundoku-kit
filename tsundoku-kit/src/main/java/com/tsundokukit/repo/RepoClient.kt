@@ -66,6 +66,7 @@ class RepoClient(
                     }
                 }
                 if (destination.exists()) {
+                    destination.setWritable(true)
                     destination.delete()
                 }
                 if (!temp.renameTo(destination)) {

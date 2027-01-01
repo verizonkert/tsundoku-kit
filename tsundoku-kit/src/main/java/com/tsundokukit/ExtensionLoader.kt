@@ -57,6 +57,57 @@ class ExtensionLoader(private val context: Context) {
         return instantiateSources(classLoader, classNames.toList())
     }
 
+    fun getApkMetadata(apkFile: File): ExtensionMetadata? {
+        if (!apkFile.exists() || !apkFile.isFile) return null
+        val packageInfo = getArchivePackageInfo(apkFile.absolutePath) ?: return null
+        return extractMetadata(packageInfo)
+    }
+
+    fun getInstalledMetadata(packageName: String): ExtensionMetadata? {
+        val packageInfo = getInstalledPackageInfo(packageName) ?: return null
+        return extractMetadata(packageInfo)
+    }
+
+    /**
+     * Scans [cacheDir] for `.apk` files and returns the latest version per `packageName`.
+     */
+    fun listCachedExtensions(cacheDir: File): List<Pair<File, ExtensionMetadata>> {
+        if (!cacheDir.exists() || !cacheDir.isDirectory) return emptyList()
+        val byPackage = LinkedHashMap<String, Pair<File, ExtensionMetadata>>()
+        cacheDir.listFiles { file -> file.isFile && file.extension.equals("apk", ignoreCase = true) }
+            ?.forEach { file ->
+                val meta = getApkMetadata(file) ?: return@forEach
+                val existing = byPackage[meta.packageName]
+                if (existing == null || meta.versionCode > existing.second.versionCode) {
+                    byPackage[meta.packageName] = file to meta
+                }
+            }
+        return byPackage.values.toList()
+    }
+
+    /**
+     * Lists all installed Android packages that declare NovelSourcery / Tachiyomi extension metadata.
+     */
+    fun listInstalledExtensions(): List<ExtensionMetadata> {
+        val pm = context.packageManager
+        val packages = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledPackages(PackageManager.GET_META_DATA)
+            }
+        }.getOrNull().orEmpty()
+
+        return packages.mapNotNull { pkgInfo ->
+            val metaData = pkgInfo.applicationInfo?.metaData ?: return@mapNotNull null
+            val hasExtensionClass = metaData.containsKey(META_NOVEL_EXTENSION_CLASS) ||
+                metaData.containsKey(META_EXTENSION_CLASS)
+            if (!hasExtensionClass) return@mapNotNull null
+            extractMetadata(pkgInfo)
+        }
+    }
+
     internal fun extractMetadata(packageInfo: PackageInfo): ExtensionMetadata {
         val appInfo = packageInfo.applicationInfo
         val metaData: Bundle = appInfo?.metaData ?: Bundle.EMPTY
