@@ -5,7 +5,11 @@ plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.serialization)
+    `maven-publish`
 }
+
+group = "com.github.verizonkert"
+version = System.getenv("LIB_VERSION") ?: "1.3.0"
 
 android {
     namespace = "com.tsundokukit"
@@ -19,6 +23,12 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+        }
     }
 
     testOptions {
@@ -65,6 +75,25 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+afterEvaluate {
+    publishing {
+        publications {
+            create<MavenPublication>("maven") {
+                groupId = "com.github.verizonkert"
+                artifactId = "tsundoku-kit"
+                version = System.getenv("LIB_VERSION") ?: project.version.toString()
+                from(components["release"])
+            }
+        }
+        repositories {
+            maven {
+                name = "LocalRepo"
+                url = uri(rootProject.layout.buildDirectory.dir("repo"))
+            }
+        }
     }
 }
 
