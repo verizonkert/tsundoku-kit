@@ -133,11 +133,11 @@
         {
           "name": "tsundoku-kit-1.3.0.aar",
           "url": "tsundoku-kit-1.3.0.aar",
-          "size": 273346,
-          "sha512": "58e8b402c039761b0f066ac5df82c52d606dda842efea3f6e671721774357bfd4a952a1fe166f577ab4e032f51d192d95cf5546a699ce73b66f2a596f7656ab8",
-          "sha256": "ec073ac8cf6bb02a8c379951b76fa164fb8c2718517456cd95f58642c0c864cd",
-          "sha1": "777dd03578c619716d4236b8b9e13cc8610549d9",
-          "md5": "5f32f55317679ad7039576dec937a6ac"
+          "size": 273343,
+          "sha512": "93455db53c9d963c4b3467ce7c71eeaaa1ea98e3cef998d7c544c991a7177ed56048a169ee4cdff0b7c3d0ef8bbab4a824b6de2c499fb2abb7f224f751720f2b",
+          "sha256": "30b246114f4c9992dd335e09daedba3f0518ca85c4897497ef4c6be81586c96a",
+          "sha1": "3f71b04084ae6f39b69d8e677f9c8cccfe79bb9a",
+          "md5": "e3b49f75d41228ae2692a1f966d9c601"
         }
       ]
     },
@@ -260,11 +260,11 @@
         {
           "name": "tsundoku-kit-1.3.0.aar",
           "url": "tsundoku-kit-1.3.0.aar",
-          "size": 273346,
-          "sha512": "58e8b402c039761b0f066ac5df82c52d606dda842efea3f6e671721774357bfd4a952a1fe166f577ab4e032f51d192d95cf5546a699ce73b66f2a596f7656ab8",
-          "sha256": "ec073ac8cf6bb02a8c379951b76fa164fb8c2718517456cd95f58642c0c864cd",
-          "sha1": "777dd03578c619716d4236b8b9e13cc8610549d9",
-          "md5": "5f32f55317679ad7039576dec937a6ac"
+          "size": 273343,
+          "sha512": "93455db53c9d963c4b3467ce7c71eeaaa1ea98e3cef998d7c544c991a7177ed56048a169ee4cdff0b7c3d0ef8bbab4a824b6de2c499fb2abb7f224f751720f2b",
+          "sha256": "30b246114f4c9992dd335e09daedba3f0518ca85c4897497ef4c6be81586c96a",
+          "sha1": "3f71b04084ae6f39b69d8e677f9c8cccfe79bb9a",
+          "md5": "e3b49f75d41228ae2692a1f966d9c601"
         }
       ]
     },
